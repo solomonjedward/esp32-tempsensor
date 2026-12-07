@@ -17,6 +17,12 @@ Adafruit_SHT31 sht31;
 float minTemp = 999, maxTemp = -999;
 float minHum  = 999, maxHum  = -999;
 
+// Smart LCD update tracking
+float lastDrawnTemp = -999.0f;
+unsigned long lastUpdateMs = 0;
+const unsigned long UPDATE_INTERVAL_MS = 10000; // 10 seconds fallback refresh
+const float TEMP_CHANGE_THRESHOLD = 0.2f;     // Minimum °C delta to redraw early
+
 // Mood states tailored for Kerala's tropical climate
 enum MoodState {
   MOOD_UNKNOWN = -1,
@@ -426,7 +432,7 @@ void setup() {
 
   Wire.begin(LCD_SDA, LCD_SCL);
   lcd.init();
-  lcd.backlight();
+  lcd.noBacklight();
   initCustomChars();
   lcd.clear();
   lcd.print("Initializing...");
@@ -465,14 +471,21 @@ void loop() {
   float hi  = computeHeatIndex(temp, hum);
   MoodState mood = evaluateKeralaComfort(temp, hum, hi);
 
-  drawLargeTemperature(temp);
+  unsigned long now = millis();
+  bool tempChanged = (lastDrawnTemp < -900.0f) || (fabs(temp - lastDrawnTemp) >= TEMP_CHANGE_THRESHOLD);
+  bool intervalElapsed = (now - lastUpdateMs) >= UPDATE_INTERVAL_MS;
 
-  // Keep humidity within cols 5..15 so cols 16..19 remain clear for wide happy/sad mouths
-  printPadded(5, 3, String(hum, 1) + "%", 11);
-  drawLargeSmiley(17, 2, mood);
+  if (tempChanged || intervalElapsed) {
+    drawLargeTemperature(temp);
+    printPadded(5, 3, String(hum, 1) + "%", 11);
+    drawLargeSmiley(17, 2, mood);
+
+    lastDrawnTemp = temp;
+    lastUpdateMs = now;
+  }
 
   Serial.printf("T: %.1fC (%.1f..%.1f) | H: %.1f%% (%d..%d%%) | Dew: %.1fC | HI: %.1fC | Mood: %d\n",
                 temp, minTemp, maxTemp, hum, (int)minHum, (int)maxHum, dew, hi, (int)mood);
 
-  delay(2000);
+  delay(1000);
 }
