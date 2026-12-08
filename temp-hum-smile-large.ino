@@ -19,9 +19,11 @@ float minHum  = 999, maxHum  = -999;
 
 // Smart LCD update tracking
 float lastDrawnTemp = -999.0f;
+float lastDrawnHum  = -999.0f;
 unsigned long lastUpdateMs = 0;
 const unsigned long UPDATE_INTERVAL_MS = 10000; // 10 seconds fallback refresh
 const float TEMP_CHANGE_THRESHOLD = 0.2f;     // Minimum °C delta to redraw early
+const float HUM_CHANGE_THRESHOLD  = 0.5f;     // Minimum %RH delta to redraw early
 
 // Mood states tailored for Kerala's tropical climate
 enum MoodState {
@@ -33,7 +35,7 @@ enum MoodState {
 MoodState currentMood = MOOD_UNKNOWN;
 
 // ---- Custom characters (slots 0..7) ----
-// 0..2: Building blocks for 3-row-tall big digits (full block uses ROM 255 / 0xFF)
+// 0..2: Building blocks for 4-row-tall big digits + small decimal dot (full block uses ROM 255 / 0xFF)
 // 3: Round eyes (row 2, cols 17..18)
 // 4..7: Dynamic mouth glyphs (4-col wide for happy & sad on row 3, cols 16..19; 2-col for neutral on cols 17..18)
 
@@ -41,7 +43,7 @@ byte charTopBar[8] = {
   0b11111,
   0b11111,
   0b11111,
-  0b00000,
+  0b11111,
   0b00000,
   0b00000,
   0b00000,
@@ -53,21 +55,22 @@ byte charBottomBar[8] = {
   0b00000,
   0b00000,
   0b00000,
-  0b00000,
+  0b11111,
   0b11111,
   0b11111,
   0b11111
 };
 
-byte charTopBottom[8] = {
-  0b11111,
-  0b11111,
-  0b11111,
+// Compact dot near the baseline of row 3
+byte charSmallDot[8] = {
   0b00000,
   0b00000,
   0b00000,
-  0b11111,
-  0b11111
+  0b00000,
+  0b00000,
+  0b01100,
+  0b01100,
+  0b00000
 };
 
 // Two round eyes
@@ -197,7 +200,7 @@ byte charSad4[8] = {
 
 #define IDX_TOP        0
 #define IDX_BOT        1
-#define IDX_TOPBOT     2
+#define IDX_DOT        2
 #define IDX_SMILE_EYES 3
 #define IDX_MOUTH_1    4
 #define IDX_MOUTH_2    5
@@ -207,67 +210,81 @@ byte charSad4[8] = {
 #define FULL_C  255  // Built-in HD44780 full block (0xFF)
 #define SPACE_C 254  // Blank cell marker
 
-// Each digit 0..9 is 3 columns wide by 3 rows tall: [row 0..2][col 0..2]
-const uint8_t BIG_DIGITS[10][3][3] = {
+// Each digit 0..9 is 3 columns wide by 4 rows tall: [row 0..3][col 0..2]
+// Top bar = row 0 (IDX_TOP)
+// Middle crossbar = bottom of row 1 (IDX_BOT)
+// Lower vertical stem = row 2 (FULL_C)
+// Bottom bar = row 3 (IDX_BOT)
+const uint8_t BIG_DIGITS[10][4][3] = {
   // 0
   {
-    { FULL_C, IDX_TOP,    FULL_C },
-    { FULL_C, SPACE_C,  FULL_C },
-    { FULL_C, IDX_BOT,    FULL_C }
+    { FULL_C,  IDX_TOP, FULL_C  },
+    { FULL_C,  SPACE_C, FULL_C  },
+    { FULL_C,  SPACE_C, FULL_C  },
+    { FULL_C,  IDX_BOT, FULL_C  }
   },
   // 1
   {
-    { IDX_TOP,  FULL_C,  SPACE_C },
+    { IDX_TOP, FULL_C,  SPACE_C },
     { SPACE_C, FULL_C,  SPACE_C },
-    { IDX_BOT,  FULL_C,  IDX_BOT }
+    { SPACE_C, FULL_C,  SPACE_C },
+    { IDX_BOT, FULL_C,  IDX_BOT }
   },
   // 2
   {
-    { IDX_TOP,    IDX_TOP,    FULL_C   },
-    { IDX_TOPBOT, IDX_TOPBOT, IDX_TOPBOT },
-    { FULL_C,     IDX_BOT,    IDX_BOT  }
+    { IDX_TOP, IDX_TOP, FULL_C  },
+    { IDX_BOT, IDX_BOT, FULL_C  },
+    { FULL_C,  SPACE_C, SPACE_C },
+    { FULL_C,  IDX_BOT, IDX_BOT }
   },
   // 3
   {
-    { IDX_TOP,    IDX_TOP,    FULL_C   },
-    { SPACE_C,  IDX_TOPBOT, FULL_C   },
-    { IDX_BOT,    IDX_BOT,    FULL_C   }
+    { IDX_TOP, IDX_TOP, FULL_C },
+    { SPACE_C, IDX_BOT, FULL_C },
+    { SPACE_C, SPACE_C, FULL_C },
+    { IDX_BOT, IDX_BOT, FULL_C }
   },
   // 4
   {
-    { FULL_C,  SPACE_C, FULL_C },
-    { IDX_BOT, IDX_BOT, FULL_C },
-    { SPACE_C, SPACE_C, FULL_C }
+    { FULL_C,  SPACE_C, FULL_C  },
+    { FULL_C,  IDX_BOT, FULL_C  },
+    { SPACE_C, SPACE_C, FULL_C  },
+    { SPACE_C, SPACE_C, FULL_C  }
   },
   // 5
   {
-    { FULL_C,     IDX_TOP,    IDX_TOP  },
-    { IDX_TOPBOT, IDX_TOPBOT, IDX_TOP  },
-    { IDX_BOT,    IDX_BOT,    FULL_C   }
+    { FULL_C,  IDX_TOP, IDX_TOP },
+    { FULL_C,  IDX_BOT, IDX_BOT },
+    { SPACE_C, SPACE_C, FULL_C  },
+    { IDX_BOT, IDX_BOT, FULL_C  }
   },
   // 6
   {
-    { FULL_C, IDX_TOP,    IDX_TOP    },
-    { FULL_C, IDX_TOPBOT, IDX_TOPBOT },
-    { FULL_C, IDX_BOT,    FULL_C   }
+    { FULL_C,  IDX_TOP, IDX_TOP },
+    { FULL_C,  IDX_BOT, IDX_BOT },
+    { FULL_C,  SPACE_C, FULL_C  },
+    { FULL_C,  IDX_BOT, FULL_C  }
   },
   // 7
   {
-    { FULL_C,  IDX_TOP, FULL_C },
+    { IDX_TOP, IDX_TOP, FULL_C },
+    { SPACE_C, SPACE_C, FULL_C },
     { SPACE_C, SPACE_C, FULL_C },
     { SPACE_C, SPACE_C, FULL_C }
   },
   // 8
   {
-    { FULL_C, IDX_TOPBOT, FULL_C },
-    { FULL_C, IDX_TOPBOT, FULL_C },
-    { FULL_C, IDX_BOT,    FULL_C }
+    { FULL_C, IDX_TOP, FULL_C },
+    { FULL_C, IDX_BOT, FULL_C },
+    { FULL_C, SPACE_C, FULL_C },
+    { FULL_C, IDX_BOT, FULL_C }
   },
   // 9
   {
-    { FULL_C,     IDX_TOP,    FULL_C },
-    { IDX_TOPBOT, IDX_TOPBOT, FULL_C },
-    { IDX_BOT,    IDX_BOT,    FULL_C }
+    { FULL_C,  IDX_TOP, FULL_C },
+    { FULL_C,  IDX_BOT, FULL_C },
+    { SPACE_C, SPACE_C, FULL_C },
+    { IDX_BOT, IDX_BOT, FULL_C }
   }
 };
 
@@ -295,15 +312,12 @@ float computeHeatIndex(float t, float rh) {
 
 // Evaluates comfort for Kerala's tropical humid climate
 MoodState evaluateKeralaComfort(float temp, float hum, float hi) {
-  // Sad: hot, oppressive heat index, high monsoon humidity, or unusually chilly/dry
   if (temp > 32.0 || hum > 82.0 || hi > 35.0 || temp < 20.0 || hum < 40.0) {
     return MOOD_SAD;
   }
-  // Happy: pleasant Kerala comfort zone (22..29°C and 45..70% RH)
   if (temp >= 22.0 && temp <= 29.0 && hum >= 45.0 && hum <= 70.0) {
     return MOOD_HAPPY;
   }
-  // Neutral: warm (29.1..32°C) or moderately muggy (70.1..82% RH)
   return MOOD_NEUTRAL;
 }
 
@@ -312,7 +326,7 @@ MoodState evaluateKeralaComfort(float temp, float hum, float hi) {
 void initCustomChars() {
   lcd.createChar(IDX_TOP,        charTopBar);
   lcd.createChar(IDX_BOT,        charBottomBar);
-  lcd.createChar(IDX_TOPBOT,     charTopBottom);
+  lcd.createChar(IDX_DOT,        charSmallDot);
   lcd.createChar(IDX_SMILE_EYES, charSmileEyes);
   lcd.createChar(IDX_MOUTH_1,    charHappy1);
   lcd.createChar(IDX_MOUTH_2,    charHappy2);
@@ -360,7 +374,7 @@ void drawLargeSmiley(int startCol, int startRow, MoodState mood) {
 
 void drawBigDigit(int startCol, int digit) {
   if (digit < 0 || digit > 9) digit = 0;
-  for (int r = 0; r < 3; r++) {
+  for (int r = 0; r < 4; r++) {
     lcd.setCursor(startCol, r);
     for (int c = 0; c < 3; c++) {
       uint8_t cell = BIG_DIGITS[digit][r][c];
@@ -376,16 +390,18 @@ void drawBigDigit(int startCol, int digit) {
 void drawDecimalPoint(int col) {
   lcd.setCursor(col, 0); lcd.print(' ');
   lcd.setCursor(col, 1); lcd.print(' ');
-  lcd.setCursor(col, 2); lcd.write(IDX_BOT);
+  lcd.setCursor(col, 2); lcd.print(' ');
+  lcd.setCursor(col, 3); lcd.write(IDX_DOT);
 }
 
 void clearBigArea(int startCol, int width) {
-  for (int r = 0; r < 3; r++) {
+  for (int r = 0; r < 4; r++) {
     lcd.setCursor(startCol, r);
     for (int i = 0; i < width; i++) lcd.print(' ');
   }
 }
 
+// Fits XX.X cleanly in cols 0..10 (tens: 0..2, gap: 3, ones: 4..6, dot: 7, tenths: 8..10)
 void drawLargeTemperature(float temp) {
   char buf[10];
   dtostrf(temp, 0, 1, buf);
@@ -396,29 +412,40 @@ void drawLargeTemperature(float temp) {
   String intPart = (dotIdx >= 0) ? s.substring(0, dotIdx) : s;
   int tenths = (dotIdx >= 0 && dotIdx + 1 < (int)s.length()) ? (s.charAt(dotIdx + 1) - '0') : 0;
 
-  clearBigArea(0, 16);
+  clearBigArea(0, 14);
 
-  int col = 1;
   int startIdx = (intPart.length() > 2) ? (intPart.length() - 2) : 0;
-  for (int i = startIdx; i < (int)intPart.length(); i++) {
-    char ch = intPart.charAt(i);
-    if (ch >= '0' && ch <= '9') {
-      drawBigDigit(col, ch - '0');
-      col += 3;
-      if (i < (int)intPart.length() - 1) {
-        col += 1;
-      }
-    }
+  String twoDigits = intPart.substring(startIdx);
+  if (twoDigits.length() == 1) {
+    twoDigits = "0" + twoDigits;
   }
 
-  col += 1;
-  drawDecimalPoint(col);
-  col += 2;
-  drawBigDigit(col, tenths);
+  drawBigDigit(0, twoDigits.charAt(0) - '0');
+  drawBigDigit(4, twoDigits.charAt(1) - '0');
+  drawDecimalPoint(7);
+  drawBigDigit(8, tenths);
 
-  lcd.setCursor(16, 0);
+  // Place °C close to the temperature on row 3, cols 11..12
+  lcd.setCursor(12, 3);
   lcd.write((uint8_t)223);  // Standard HD44780 degree symbol (°)
   lcd.print('C');
+}
+
+// Right-aligns text inside [startCol .. startCol + width - 1]
+void drawTopRightHumidity(float hum) {
+  String label = "H:" + String(hum, 1) + "%";
+  const int startCol = 12;
+  const int width = 8; // cols 12..19
+  int len = label.length();
+  if (len > width) {
+    label = label.substring(len - width);
+    len = width;
+  }
+  int pad = width - len;
+
+  lcd.setCursor(startCol, 0);
+  for (int i = 0; i < pad; i++) lcd.print(' ');
+  lcd.print(label);
 }
 
 void printPadded(int col, int row, const String &s, int width) {
@@ -432,7 +459,7 @@ void setup() {
 
   Wire.begin(LCD_SDA, LCD_SCL);
   lcd.init();
-  lcd.noBacklight();
+  lcd.backlight();
   initCustomChars();
   lcd.clear();
   lcd.print("Initializing...");
@@ -446,8 +473,9 @@ void setup() {
   }
 
   lcd.clear();
-  lcd.setCursor(0, 3);
-  lcd.print("Hum: ");
+  lastDrawnTemp = -999.0f;
+  lastDrawnHum  = -999.0f;
+  currentMood   = MOOD_UNKNOWN;
   drawLargeSmiley(17, 2, MOOD_HAPPY);
 }
 
@@ -456,8 +484,8 @@ void loop() {
   float hum  = sht31.readHumidity();
 
   if (isnan(temp) || isnan(hum)) {
-    printPadded(0, 1, "Sensor Error!", 17);
-    printPadded(0, 2, "Check Connection!", 17);
+    printPadded(0, 1, "Sensor Error!", 11);
+    printPadded(0, 2, "Check SHT31", 11);
     delay(2000);
     return;
   }
@@ -472,15 +500,20 @@ void loop() {
   MoodState mood = evaluateKeralaComfort(temp, hum, hi);
 
   unsigned long now = millis();
-  bool tempChanged = (lastDrawnTemp < -900.0f) || (fabs(temp - lastDrawnTemp) >= TEMP_CHANGE_THRESHOLD);
+  bool tempChanged     = (lastDrawnTemp < -900.0f) || (fabs(temp - lastDrawnTemp) >= TEMP_CHANGE_THRESHOLD);
+  bool humChanged      = (lastDrawnHum  < -900.0f) || (fabs(hum  - lastDrawnHum)  >= HUM_CHANGE_THRESHOLD);
   bool intervalElapsed = (now - lastUpdateMs) >= UPDATE_INTERVAL_MS;
 
-  if (tempChanged || intervalElapsed) {
-    drawLargeTemperature(temp);
-    printPadded(5, 3, String(hum, 1) + "%", 11);
+  if (tempChanged || humChanged || intervalElapsed) {
+    if (tempChanged || intervalElapsed) {
+      drawLargeTemperature(temp);
+      lastDrawnTemp = temp;
+    }
+    if (humChanged || tempChanged || intervalElapsed) {
+      drawTopRightHumidity(hum);
+      lastDrawnHum = hum;
+    }
     drawLargeSmiley(17, 2, mood);
-
-    lastDrawnTemp = temp;
     lastUpdateMs = now;
   }
 
